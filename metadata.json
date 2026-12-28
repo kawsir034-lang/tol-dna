@@ -1,0 +1,6 @@
+{
+  "name": "কণ্ঠ — AI Voice Assistant",
+  "description": "বাংলা ভয়েস এআই অ্যাসিস্ট্যান্ট যা কথা শুনে উত্তর দেয়, অনুমতি যাচাই করে এবং ডিপ-লিংকের মাধ্যমে ডিভাইস ও বিল্ট-ইন অ্যাপগুলো নিয়ন্ত্রণ করে।",
+  "requestFramePermissions": ["microphone", "geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
