@@ -85,6 +85,9 @@ const DEFAULT_SETTINGS: AssistantSettings = {
   ttsMode: "stream",
   deepLinkMode: "auto",
   theme: "dark",
+  speechRate: 1.05,
+  voiceVolume: 1.0,
+  listenPauseMs: 1100,
 };
 
 function readLS<T>(key: string, fallback: T): T {
@@ -104,28 +107,57 @@ function writeLS(key: string, value: unknown): void {
   }
 }
 
+let idSeq = 0;
+function makeId(prefix: string): string {
+  idSeq += 1;
+  return `${prefix}_${Date.now()}_${idSeq}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  return items.map((item) => {
+    if (!item.id || seen.has(item.id)) {
+      const unique = makeId("dup");
+      seen.add(unique);
+      return { ...item, id: unique };
+    }
+    seen.add(item.id);
+    return item;
+  });
+}
+
 const FEMALE_VOICE_HINT =
   /(female|woman|girl|tanishaa|nabanita|kalpana|heera|neerja|swara|shreya|lekhani|piya|mousumi|bng-female|samantha|zira|karen|aria|jenny|moira|tessa|fiona|veena|lekha)/i;
+const MALE_VOICE_HINT =
+  /(male|man|boy|bashkar|pradeep|madhur|rishi|david|mark|george|daniel|alex|fred|ravi)/i;
 
 function pickPreferredVoice(
   voices: SpeechSynthesisVoice[],
   lang: string,
   voiceId: string
-): { voice: SpeechSynthesisVoice | null; isExplicitFemale: boolean } {
+): { voice: SpeechSynthesisVoice | null; isExplicitGender: boolean } {
   const prefix = lang.slice(0, 2).toLowerCase();
   const matching = voices.filter((v) =>
     v.lang.toLowerCase().startsWith(prefix)
   );
-  if (matching.length === 0) return { voice: null, isExplicitFemale: false };
+  if (matching.length === 0) return { voice: null, isExplicitGender: false };
 
   const wantFemale = voiceId === "Kore" || voiceId === "Zephyr";
   if (wantFemale) {
     const female = matching.find((v) =>
       FEMALE_VOICE_HINT.test(`${v.name} ${v.voiceURI}`)
     );
-    if (female) return { voice: female, isExplicitFemale: true };
+    if (female) return { voice: female, isExplicitGender: true };
+  } else {
+    const male = matching.find(
+      (v) =>
+        MALE_VOICE_HINT.test(`${v.name} ${v.voiceURI}`) &&
+        !FEMALE_VOICE_HINT.test(`${v.name} ${v.voiceURI}`)
+    );
+    if (male) return { voice: male, isExplicitGender: true };
   }
-  return { voice: matching[0], isExplicitFemale: false };
+  return { voice: matching[0], isExplicitGender: false };
 }
 
 function summarizeAction(action: AssistantAction): string {
@@ -160,10 +192,17 @@ export default function App() {
   const [activeView, setActiveView] = useState<BuiltInViewId>("home");
 
   // Persistent app data
-  const [settings, setSettings] = useState<AssistantSettings>(() => ({
-    ...DEFAULT_SETTINGS,
-    ...readLS<Partial<AssistantSettings>>("kontho_settings", {}),
-  }));
+  const [settings, setSettings] = useState<AssistantSettings>(() => {
+    const saved = readLS<Partial<AssistantSettings>>("kontho_settings", {});
+    const merged: AssistantSettings = {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+    };
+    if (!merged.listenPauseMs || merged.listenPauseMs < 600) {
+      merged.listenPauseMs = DEFAULT_SETTINGS.listenPauseMs;
+    }
+    return merged;
+  });
   const [customApps, setCustomApps] = useState<CustomAppInput[]>(() =>
     readLS("kontho_custom_apps", [])
   );
@@ -174,25 +213,25 @@ export default function App() {
     })
   );
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
-    readLS("kontho_audit_logs", [])
+    dedupeById(readLS("kontho_audit_logs", []))
   );
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    readLS("kontho_messages", [])
+    dedupeById(readLS("kontho_messages", []))
   );
   const [notes, setNotes] = useState<NoteItem[]>(() =>
-    readLS("kontho_notes", [])
+    dedupeById(readLS("kontho_notes", []))
   );
   const [tasks, setTasks] = useState<TaskItem[]>(() =>
-    readLS("kontho_tasks", [])
+    dedupeById(readLS("kontho_tasks", []))
   );
   const [events, setEvents] = useState<CalendarEvent[]>(() =>
-    readLS("kontho_events", [])
+    dedupeById(readLS("kontho_events", []))
   );
   const [contacts, setContacts] = useState<ContactItem[]>(() =>
-    readLS("kontho_contacts", [])
+    dedupeById(readLS("kontho_contacts", []))
   );
   const [calcHistory, setCalcHistory] = useState<CalcHistoryItem[]>(() =>
-    readLS("kontho_calc_history", [])
+    dedupeById(readLS("kontho_calc_history", []))
   );
 
   // Live transient UI states for voice-controlled apps
@@ -241,6 +280,7 @@ export default function App() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const playbackCtxRef = useRef<AudioContext | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
   const scheduledSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const speakSafetyTimerRef = useRef<number | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
@@ -248,6 +288,7 @@ export default function App() {
   const rafRef = useRef<number | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioUnlockedRef = useRef(false);
+  const serverTtsCooldownUntilRef = useRef(0);
   const settingsRef = useRef(settings);
   const messagesRef = useRef(messages);
   const policiesRef = useRef(policies);
@@ -259,6 +300,15 @@ export default function App() {
 
   useEffect(() => {
     settingsRef.current = settings;
+    const vol = Math.min(1, Math.max(0.2, settings.voiceVolume ?? 1));
+    const rate = Math.min(1.5, Math.max(0.7, settings.speechRate ?? 1.05));
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = vol;
+    }
+    if (activeAudioRef.current) {
+      activeAudioRef.current.volume = vol;
+      activeAudioRef.current.playbackRate = rate;
+    }
   }, [settings]);
   useEffect(() => {
     messagesRef.current = messages;
@@ -331,7 +381,23 @@ export default function App() {
           .webkitAudioContext;
       if (!AudioCtxCtor) return null;
       if (!playbackCtxRef.current || playbackCtxRef.current.state === "closed") {
-        playbackCtxRef.current = new AudioCtxCtor();
+        const nextCtx = new AudioCtxCtor();
+        const gain = nextCtx.createGain();
+        gain.gain.value = Math.min(
+          1,
+          Math.max(0.2, settingsRef.current.voiceVolume ?? 1)
+        );
+        gain.connect(nextCtx.destination);
+        playbackCtxRef.current = nextCtx;
+        gainNodeRef.current = gain;
+      } else if (!gainNodeRef.current) {
+        const gain = playbackCtxRef.current.createGain();
+        gain.gain.value = Math.min(
+          1,
+          Math.max(0.2, settingsRef.current.voiceVolume ?? 1)
+        );
+        gain.connect(playbackCtxRef.current.destination);
+        gainNodeRef.current = gain;
       }
       const ctx = playbackCtxRef.current;
       if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
@@ -489,7 +555,7 @@ export default function App() {
       switch (action.type) {
         case "create_note": {
           const item: NoteItem = {
-            id: `note_${Date.now()}`,
+            id: makeId("note"),
             title: String(p.title || "নতুন নোট"),
             content: String(p.content || ""),
             updatedAt: new Date().toISOString(),
@@ -500,7 +566,7 @@ export default function App() {
         }
         case "add_task": {
           const item: TaskItem = {
-            id: `task_${Date.now()}`,
+            id: makeId("task"),
             title: String(p.title || ""),
             dueTime: p.due_time ? String(p.due_time) : undefined,
             completed: false,
@@ -526,7 +592,7 @@ export default function App() {
           setLastCalc({ expr, result: res });
           setCalcHistory((prev) => [
             {
-              id: `calc_${Date.now()}`,
+              id: makeId("calc"),
               expression: expr,
               result: res,
               timestamp: new Date().toISOString(),
@@ -538,7 +604,7 @@ export default function App() {
         }
         case "add_contact": {
           const c: ContactItem = {
-            id: `ct_${Date.now()}`,
+            id: makeId("ct"),
             name: String(p.name || ""),
             phone: String(p.phone || ""),
           };
@@ -548,7 +614,7 @@ export default function App() {
         }
         case "add_calendar_event": {
           const ev: CalendarEvent = {
-            id: `ev_${Date.now()}`,
+            id: makeId("ev"),
             title: String(p.title || ""),
             date: p.date
               ? String(p.date)
@@ -612,7 +678,7 @@ export default function App() {
   // Forward ref to allow TTS onEnded / watchdog to re-trigger always-on listening
   const startListeningRef = useRef<() => void>(() => {});
 
-  const scheduleResumeListening = useCallback((delayMs = 180) => {
+  const scheduleResumeListening = useCallback((delayMs = 70) => {
     if (restartTimerRef.current !== null) {
       window.clearTimeout(restartTimerRef.current);
     }
@@ -647,7 +713,7 @@ export default function App() {
         const wantFemale =
           settingsRef.current.voice === "Kore" ||
           settingsRef.current.voice === "Zephyr";
-        const { voice: match, isExplicitFemale } = pickPreferredVoice(
+        const { voice: match, isExplicitGender } = pickPreferredVoice(
           voices,
           lang,
           settingsRef.current.voice
@@ -656,11 +722,19 @@ export default function App() {
           // Device has no local Bengali TTS voice -> let caller use Gemini server audio!
           return false;
         }
+        const rate = Math.min(1.5, Math.max(0.7, settingsRef.current.speechRate ?? 1.05));
+        const vol = Math.min(1, Math.max(0.2, settingsRef.current.voiceVolume ?? 1));
         const utter = new SpeechSynthesisUtterance(cleaned);
         utter.lang = lang;
-        utter.rate = 1.03;
-        utter.pitch = wantFemale ? (isExplicitFemale ? 1.06 : 1.15) : 0.96;
-        utter.volume = 1.0;
+        utter.rate = rate;
+        utter.pitch = wantFemale
+          ? isExplicitGender
+            ? 1.06
+            : 1.15
+          : isExplicitGender
+          ? 0.94
+          : 0.84;
+        utter.volume = vol;
         if (match) utter.voice = match;
         utter.onend = onDone;
         utter.onerror = onDone;
@@ -681,6 +755,7 @@ export default function App() {
       onDone: () => void
     ): Promise<boolean> => {
       try {
+        if (Date.now() < serverTtsCooldownUntilRef.current) return false;
         const res = await fetch("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -691,6 +766,10 @@ export default function App() {
           }),
           signal,
         });
+        if (res.status === 429) {
+          serverTtsCooldownUntilRef.current = Date.now() + 2 * 60 * 1000;
+          return false;
+        }
         if (!res.ok) return false;
         const data = (await res.json()) as {
           audioBase64?: string;
@@ -705,7 +784,8 @@ export default function App() {
         const url = URL.createObjectURL(blob);
 
         const audio = new Audio(url);
-        audio.volume = 1.0;
+        audio.volume = Math.min(1, Math.max(0.2, settingsRef.current.voiceVolume ?? 1));
+        audio.playbackRate = Math.min(1.5, Math.max(0.7, settingsRef.current.speechRate ?? 1.05));
         (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
         audio.setAttribute("playsinline", "true");
         activeAudioRef.current = audio;
@@ -749,7 +829,7 @@ export default function App() {
         activeAudioRef.current = null;
         ttsAbortRef.current = null;
         if (autoContinue && sessionActiveRef.current) {
-          scheduleResumeListening(180);
+          scheduleResumeListening(60);
         } else {
           setVoicePhase("idle");
         }
@@ -780,6 +860,11 @@ export default function App() {
           return;
         }
 
+        if (Date.now() < serverTtsCooldownUntilRef.current) {
+          if (!speakWithBrowser(cleaned, finishSpeech, true)) finishSpeech();
+          return;
+        }
+
         const res = await fetch("/api/tts-stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -790,6 +875,12 @@ export default function App() {
           }),
           signal: controller.signal,
         });
+
+        if (res.status === 429) {
+          serverTtsCooldownUntilRef.current = Date.now() + 2 * 60 * 1000;
+          if (!speakWithBrowser(cleaned, finishSpeech, true)) finishSpeech();
+          return;
+        }
 
         if (!res.ok || !res.body) {
           throw new Error("Streaming TTS unavailable");
@@ -835,12 +926,14 @@ export default function App() {
             channel[i] = pcmView.getInt16(i * 2, true) / 32768;
           }
 
+          const rate = Math.min(1.5, Math.max(0.7, settingsRef.current.speechRate ?? 1.05));
           const node = ctx.createBufferSource();
           node.buffer = buffer;
-          node.connect(ctx.destination);
+          node.playbackRate.value = rate;
+          node.connect(gainNodeRef.current ?? ctx.destination);
           const startAt = Math.max(nextTime, ctx.currentTime + 0.01);
           node.start(startAt);
-          nextTime = startAt + buffer.duration;
+          nextTime = startAt + buffer.duration / rate;
           scheduledSourcesRef.current.push(node);
           scheduledCount++;
         }
@@ -905,7 +998,7 @@ export default function App() {
       });
 
       const userMsg: ChatMessage = {
-        id: `u_${Date.now()}`,
+        id: makeId("u"),
         role: "user",
         text,
         timestamp: nowStr,
@@ -922,11 +1015,14 @@ export default function App() {
       const canUseBrowserBn =
         settingsRef.current.ttsMode === "browser" &&
         hasMatchingBrowserVoice(settingsRef.current.language);
-      const useServerAudio = shouldSpeak && !canUseBrowserBn;
+      const useServerAudio =
+        shouldSpeak &&
+        !canUseBrowserBn &&
+        Date.now() >= serverTtsCooldownUntilRef.current;
       const controller = new AbortController();
       assistantAbortRef.current = controller;
 
-      const assistantId = `a_${Date.now()}`;
+      const assistantId = makeId("a");
       let assistantInserted = false;
       let streamedText = "";
       let streamAudioCount = 0;
@@ -945,7 +1041,7 @@ export default function App() {
         assistantAbortRef.current = null;
         scheduledSourcesRef.current = [];
         if (sessionActiveRef.current) {
-          scheduleResumeListening(140);
+          scheduleResumeListening(60);
         } else {
           setVoicePhase("idle");
         }
@@ -963,16 +1059,24 @@ export default function App() {
         const wantFemale =
           settingsRef.current.voice === "Kore" ||
           settingsRef.current.voice === "Zephyr";
-        const { voice: match, isExplicitFemale } = pickPreferredVoice(
+        const { voice: match, isExplicitGender } = pickPreferredVoice(
           window.speechSynthesis.getVoices(),
           lang,
           settingsRef.current.voice
         );
+        const rate = Math.min(1.5, Math.max(0.7, settingsRef.current.speechRate ?? 1.05));
+        const vol = Math.min(1, Math.max(0.2, settingsRef.current.voiceVolume ?? 1));
         const utter = new SpeechSynthesisUtterance(clean);
         utter.lang = lang;
-        utter.rate = 1.05;
-        utter.pitch = wantFemale ? (isExplicitFemale ? 1.06 : 1.15) : 0.96;
-        utter.volume = 1.0;
+        utter.rate = rate;
+        utter.pitch = wantFemale
+          ? isExplicitGender
+            ? 1.06
+            : 1.15
+          : isExplicitGender
+          ? 0.94
+          : 0.84;
+        utter.volume = vol;
         if (match) utter.voice = match;
         const onClauseDone = () => {
           browserQueue = Math.max(0, browserQueue - 1);
@@ -1094,7 +1198,7 @@ export default function App() {
           }
 
           return {
-            id: `card_${Date.now()}_${idx}`,
+            id: `${makeId("card")}_${idx}`,
             action: act,
             status,
             deepLink,
@@ -1144,12 +1248,14 @@ export default function App() {
           ch[i] = view.getInt16(i * 2, true) / 32768;
         }
 
+        const rate = Math.min(1.5, Math.max(0.7, settingsRef.current.speechRate ?? 1.05));
         const node = ctx.createBufferSource();
         node.buffer = buf;
-        node.connect(ctx.destination);
+        node.playbackRate.value = rate;
+        node.connect(gainNodeRef.current ?? ctx.destination);
         const startAt = Math.max(nextPlayTime, ctx.currentTime + 0.005);
         node.start(startAt);
-        nextPlayTime = startAt + buf.duration;
+        nextPlayTime = startAt + buf.duration / rate;
         scheduledSourcesRef.current.push(node);
         if (streamAudioCount === 0) {
           setVoicePhase("speaking");
@@ -1291,7 +1397,7 @@ export default function App() {
             finalizeTurn();
           }
         } else if (streamAudioCount === -1) {
-          // Server TTS timed out upstream -> speak immediately via device female voice (0ms lag!)
+          // Server TTS unavailable/timed out -> speak immediately via device voice (0ms lag!)
           const fallbackSpeak = metaSpeechText || metaReply || streamedText;
           if (
             fallbackSpeak.trim() &&
@@ -1302,10 +1408,26 @@ export default function App() {
           }
           finalizeTurn();
         } else {
-          // Server PCM unavailable or AudioContext suspended on mobile -> play Gemini WAV <audio>!
+          // Avoid double-hitting /api/tts-stream! Try compact WAV fallback only if AudioContext wasn't running, else instant device voice
           const fallbackSpeak = metaSpeechText || metaReply || streamedText;
-          if (fallbackSpeak.trim()) {
-            await speakText(fallbackSpeak, sessionActiveRef.current);
+          if (!fallbackSpeak.trim()) {
+            finalizeTurn();
+            return;
+          }
+          if (!ctx || ctx.state !== "running") {
+            setVoicePhase("speaking");
+            const wavOk = await playWavFallback(
+              fallbackSpeak,
+              controller.signal,
+              finalizeTurn
+            );
+            if (!wavOk && !controller.signal.aborted) {
+              if (!speakWithBrowser(fallbackSpeak, finalizeTurn, true)) {
+                finalizeTurn();
+              }
+            }
+          } else if (speakWithBrowser(fallbackSpeak, finalizeTurn, true)) {
+            setVoicePhase("speaking");
           } else {
             finalizeTurn();
           }
@@ -1317,7 +1439,7 @@ export default function App() {
         setMessages((prev) => [
           ...prev,
           {
-            id: `err_${Date.now()}`,
+            id: makeId("err"),
             role: "assistant",
             text: message,
             timestamp: new Date().toLocaleTimeString("bn-BD", {
@@ -1344,8 +1466,8 @@ export default function App() {
       ensurePlaybackCtx,
       executeBuiltInAction,
       hasMatchingBrowserVoice,
+      playWavFallback,
       scheduleResumeListening,
-      speakText,
       speakWithBrowser,
       stopAllListening,
       stopSpeaking,
@@ -1367,7 +1489,7 @@ export default function App() {
       src.connect(analyser);
       const buf = new Uint8Array(analyser.frequencyBinCount);
 
-      let silenceFrames = 0;
+      let silenceSinceMs: number | null = null;
       let hasSpoken = false;
 
       const mime = MediaRecorder.isTypeSupported("audio/webm")
@@ -1446,11 +1568,17 @@ export default function App() {
 
         if (avg > 0.08) {
           hasSpoken = true;
-          silenceFrames = 0;
+          silenceSinceMs = null;
         } else if (hasSpoken) {
-          silenceFrames++;
-          // Fast ~400ms pause auto-send for immediate human-like response
-          if (silenceFrames > 24 && recorder.state === "recording") {
+          if (silenceSinceMs === null) {
+            silenceSinceMs = performance.now();
+          }
+          // Real clock-based pause so 90Hz/120Hz phones never cut off mid-sentence!
+          const pauseMs = Math.min(2500, Math.max(600, settingsRef.current.listenPauseMs ?? 1100));
+          if (
+            performance.now() - silenceSinceMs >= pauseMs &&
+            recorder.state === "recording"
+          ) {
             recorder.stop();
             return;
           }
@@ -1531,12 +1659,20 @@ export default function App() {
         latestSpokenRef.current = combined;
         setInterimTranscript(combined);
 
-        // Ultra-fast end-of-utterance: 200ms if Chrome marked final, 480ms otherwise!
+        // Full-sentence smart pause: never cut off after the first word!
+        // Chrome/Android often marks short mid-sentence phrases isFinal during a breath,
+        // so wait patiently for the full user pause (and a tiny extra grace for 1-2 words).
         if (silenceTimerRef.current !== null) {
           window.clearTimeout(silenceTimerRef.current);
         }
         if (combined.length > 0) {
-          const waitMs = lastWasFinal && !interim ? 200 : 480;
+          const pauseMs = Math.min(2500, Math.max(600, settingsRef.current.listenPauseMs ?? 1100));
+          const wordCount = combined.split(/\s+/).filter(Boolean).length;
+          const shortGrace = wordCount <= 2 ? 180 : 0;
+          const waitMs =
+            lastWasFinal && !interim
+              ? Math.max(650, Math.round(pauseMs * 0.8)) + shortGrace
+              : pauseMs + shortGrace;
           silenceTimerRef.current = window.setTimeout(() => {
             silenceTimerRef.current = null;
             commitNow();
@@ -1582,7 +1718,7 @@ export default function App() {
           sendCommand(pending, true);
         } else if (sessionActiveRef.current && !isDispatchingRef.current) {
           // ALWAYS auto-restart while session is ON — never drops off!
-          scheduleResumeListening(160);
+          scheduleResumeListening(60);
         } else if (!sessionActiveRef.current) {
           setVoicePhase("idle");
         }
@@ -1618,6 +1754,7 @@ export default function App() {
         playbackCtxRef.current.close().catch(() => {});
         playbackCtxRef.current = null;
       }
+      gainNodeRef.current = null;
     };
   }, [stopAllListening, stopSpeaking]);
 
@@ -1936,6 +2073,22 @@ export default function App() {
               onUpdateSettings={(patch) =>
                 setSettings((prev) => ({ ...prev, ...patch }))
               }
+              onPreviewVoice={(voiceId) => {
+                ensurePlaybackCtx();
+                setSettings((prev) => ({ ...prev, voice: voiceId }));
+                const isFemale = voiceId === "Kore" || voiceId === "Zephyr";
+                const sampleText =
+                  settings.language === "en-US"
+                    ? isFemale
+                      ? "Hi, I am speaking in a female voice now."
+                      : "Hi, I am speaking in a male voice now."
+                    : isFemale
+                    ? "হ্যালো, আমি এখন মেয়ের কণ্ঠে কথা বলছি।"
+                    : "হ্যালো, আমি এখন ছেলের কণ্ঠে কথা বলছি।";
+                // Update ref immediately so speakText uses the newly tapped voice
+                settingsRef.current = { ...settingsRef.current, voice: voiceId };
+                speakText(sampleText, false);
+              }}
             />
           )}
 
@@ -1977,7 +2130,7 @@ export default function App() {
               onAddNote={(title, content) =>
                 setNotes((prev) => [
                   {
-                    id: `note_${Date.now()}`,
+                    id: makeId("note"),
                     title,
                     content,
                     updatedAt: new Date().toISOString(),
@@ -2006,7 +2159,7 @@ export default function App() {
               onAddTask={(title, dueTime) =>
                 setTasks((prev) => [
                   {
-                    id: `task_${Date.now()}`,
+                    id: makeId("task"),
                     title,
                     dueTime,
                     completed: false,
@@ -2032,7 +2185,7 @@ export default function App() {
             <CalendarApp
               events={events}
               onAddEvent={(ev) =>
-                setEvents((prev) => [{ id: `ev_${Date.now()}`, ...ev }, ...prev])
+                setEvents((prev) => [{ id: makeId("ev"), ...ev }, ...prev])
               }
               onDeleteEvent={(id) =>
                 setEvents((prev) => prev.filter((e) => e.id !== id))
@@ -2047,7 +2200,7 @@ export default function App() {
               onAddHistory={(expression, result) =>
                 setCalcHistory((prev) => [
                   {
-                    id: `calc_${Date.now()}`,
+                    id: makeId("calc"),
                     expression,
                     result,
                     timestamp: new Date().toISOString(),
@@ -2070,7 +2223,7 @@ export default function App() {
               contacts={contacts}
               onAddContact={(name, phone) =>
                 setContacts((prev) => [
-                  { id: `ct_${Date.now()}`, name, phone },
+                  { id: makeId("ct"), name, phone },
                   ...prev,
                 ])
               }

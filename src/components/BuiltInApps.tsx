@@ -1489,6 +1489,83 @@ export function SettingsApp({
           </div>
         </div>
 
+        {/* Speed & Volume Sliders */}
+        <div className="mt-5 grid grid-cols-1 gap-4 border-t border-slate-200 pt-4 dark:border-white/[0.08] sm:grid-cols-3">
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
+              <span>বলার গতি (আস্তে/জোরে)</span>
+              <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                {(settings.speechRate ?? 1.05).toFixed(2)}x
+              </span>
+            </span>
+            <input
+              type="range"
+              min={0.7}
+              max={1.5}
+              step={0.05}
+              value={settings.speechRate ?? 1.05}
+              onChange={(e) =>
+                onUpdateSettings({ speechRate: Number(e.target.value) })
+              }
+              className="w-full accent-blue-600"
+            />
+            <span className="mt-0.5 flex justify-between text-[11px] text-slate-400">
+              <span>আস্তে</span>
+              <span>স্বাভাবিক</span>
+              <span>দ্রুত</span>
+            </span>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
+              <span>ভয়েস আওয়াজ (ভলিউম)</span>
+              <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                {Math.round((settings.voiceVolume ?? 1) * 100)}%
+              </span>
+            </span>
+            <input
+              type="range"
+              min={0.2}
+              max={1}
+              step={0.05}
+              value={settings.voiceVolume ?? 1}
+              onChange={(e) =>
+                onUpdateSettings({ voiceVolume: Number(e.target.value) })
+              }
+              className="w-full accent-blue-600"
+            />
+            <span className="mt-0.5 flex justify-between text-[11px] text-slate-400">
+              <span>আস্তে</span>
+              <span>মাঝারি</span>
+              <span>জোরে</span>
+            </span>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
+              <span>পুরো কথা শোনার বিরতি</span>
+              <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                {((settings.listenPauseMs ?? 1100) / 1000).toFixed(1)}s
+              </span>
+            </span>
+            <input
+              type="range"
+              min={600}
+              max={2500}
+              step={100}
+              value={settings.listenPauseMs ?? 1100}
+              onChange={(e) =>
+                onUpdateSettings({ listenPauseMs: Number(e.target.value) })
+              }
+              className="w-full accent-blue-600"
+            />
+            <span className="mt-0.5 flex justify-between text-[11px] text-slate-400">
+              <span>দ্রুত উত্তর</span>
+              <span>পূর্ণ বাক্য</span>
+            </span>
+          </label>
+        </div>
+
         <div className="mt-5 space-y-2.5 border-t border-slate-200 pt-4 dark:border-white/[0.08]">
           {[
             {

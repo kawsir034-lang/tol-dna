@@ -194,6 +194,9 @@ export interface AssistantSettings {
   ttsMode: "stream" | "browser";
   deepLinkMode: DeepLinkMode;
   theme: "dark" | "light";
+  speechRate: number; // 0.7 - 1.5
+  voiceVolume: number; // 0.2 - 1.0
+  listenPauseMs: number; // 600 - 2500
 }
 
 export interface WeatherData {

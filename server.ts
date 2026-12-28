@@ -16,12 +16,42 @@ const ai = new GoogleGenAI({
   httpOptions: { headers: { "User-Agent": "aistudio-build" } },
 });
 
-// Dedicated v1beta client required for gemini-3.5-transcribe & gemini-3.8-flash-tts
+// Dedicated v1beta client required for gemini-3.5-transcribe & gemini-3.8-flash-lite-tts
 const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: "v1beta",
   httpOptions: { headers: { "User-Agent": "aistudio-build" } },
 });
+
+const TTS_MODEL = "gemini-3.8-flash-lite-tts";
+let ttsRateLimitUntil = 0;
+
+function isRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number; statusCode?: number })?.status ??
+    (err as { status?: number; statusCode?: number })?.statusCode;
+  return status === 429 || /429|rate limit|too_many_requests|RESOURCE_EXHAUSTED/i.test(msg);
+}
+
+function isTimeoutError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /TIMEOUT/i.test(msg);
+}
+
+function markTtsRateLimited(err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err);
+  // Default 5 minute cooldown (or up to 15m if server tells us hours) to prevent hammering a 429 quota
+  const minsMatch = msg.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i);
+  let waitMs = 5 * 60 * 1000;
+  if (minsMatch) {
+    const h = Number(minsMatch[1] || 0);
+    const m = Number(minsMatch[2] || 0);
+    const s = Number(minsMatch[3] || 0);
+    const parsed = (h * 3600 + m * 60 + s) * 1000;
+    if (parsed > 0) waitMs = Math.min(parsed, 15 * 60 * 1000);
+  }
+  ttsRateLimitUntil = Date.now() + waitMs;
+}
 
 type PermissionPolicy = "allow" | "ask" | "block";
 
@@ -168,7 +198,7 @@ function shouldIncludeTools(
 ): boolean {
   const q = message.toLowerCase();
   const actionPattern =
-    /(খোলো|খুলে|খুলো|চালাও|চালু|ওপেন|open|launch|enter|ঢোকো|ঢুকে|যাও|দেখাও|নোট|note|কাজ|task|রিমাইন্ডার|reminder|টাইমার|timer|অ্যালার্ম|alarm|ঘড়ি|clock|হিসাব|ক্যালকুলেট|calculate|গুণ|ভাগ|যোগ|বিয়োগ|মেসেজ|message|পাঠাও|লিখো|whatsapp|হোয়াটসঅ্যাপ|sms|এসএমএস|gmail|জিমেইল|ইমেইল|email|youtube|ইউটিউব|facebook|ফেসবুক|messenger|মেসেঞ্জার|maps|ম্যাপ|ম্যাপস|spotify|স্পটিফাই|telegram|টেলিগ্রাম|instagram|ইনস্টাগ্রাম|drive|ড্রাইভ|phone|ফোন|ডায়াল|কল|call|camera|ক্যামেরা|playstore|প্লে স্টোর|chrome|ক্রোম|গুগল|google|search|সার্চ|খুঁজে|twitter|linkedin|zoom|জুম|আবহাওয়া|weather|তাপমাত্রা|বৃষ্টি|কন্টাক্ট|contact|নম্বর|সেভ|save|ক্যালেন্ডার|calendar|ইভেন্ট|event|মিটিং|meeting|সেটিংস|settings|অনুমতি|permission|ডিপ-লিংক|অ্যাপ|app)/i;
+    /(খোলো|খুলে|খুলো|চালাও|চালু|ওপেন|\bopen\b|\blaunch\b|\benter\b|ঢোকো|ঢুকে|দেখাও|নোট|\bnote\b|কাজ কর|টাস্ক|\btask\b|রিমাইন্ডার|\breminder\b|টাইমার|\btimer\b|অ্যালার্ম|\balarm\b|ঘড়ি|\bclock\b|হিসাব|ক্যালকুলেট|\bcalculate\b|গুণ|ভাগ|যোগ|বিয়োগ|মেসেজ|\bmessage\b|পাঠাও|whatsapp|হোয়াটসঅ্যাপ|\bsms\b|এসএমএস|gmail|জিমেইল|ইমেইল|\bemail\b|youtube|ইউটিউব|facebook|ফেসবুক|messenger|মেসেঞ্জার|\bmaps\b|ম্যাপ|ম্যাপস|spotify|স্পটিফাই|telegram|টেলিগ্রাম|instagram|ইনস্টাগ্রাম|drive|ড্রাইভ|\bphone\b|ফোন কর|ডায়াল|কল কর|কল দাও|ফোন কল|\bcall\b|camera|ক্যামেরা|playstore|প্লে স্টোর|chrome|ক্রোম|গুগল|google|\bsearch\b|সার্চ|খুঁজে|\btwitter\b|\blinkedin\b|\bzoom\b|জুম|আবহাওয়া|\bweather\b|তাপমাত্রা|বৃষ্টি|কন্টাক্ট|\bcontact\b|নম্বর সেভ|\bsave\b|ক্যালেন্ডার|\bcalendar\b|ইভেন্ট|\bevent\b|মিটিং|\bmeeting\b|সেটিংস|\bsettings\b|অনুমতি|\bpermission\b|ডিপ-লিংক|অ্যাপ|\bapp\b)/i;
   if (actionPattern.test(q)) return true;
   if (/[0-9০-৯]+\s*[+\-*/×÷^]\s*[0-9০-৯]+/.test(q)) return true;
   for (const appItem of customApps) {
@@ -205,7 +235,46 @@ function buildVoiceStyle(voice: string, language: string): string {
     : "Warm, natural, friendly Bengali male companion speaking clearly and promptly";
 }
 
+async function callAudioTtsStream(
+  model: string,
+  inputPayload: never,
+  speechConfig: unknown
+) {
+  const sdkPromise = audioAi.interactions.create({
+    model,
+    input: inputPayload,
+    response_format: { type: "audio" },
+    generation_config: { speech_config: speechConfig } as never,
+    stream: true,
+    store: false,
+  });
+
+  // Always attach a rate-limit observer so even if Promise.race times out before
+  // the SDK finishes its internal backoff retries, the circuit breaker still trips.
+  sdkPromise.catch((lateErr) => {
+    if (isRateLimitError(lateErr)) {
+      markTtsRateLimited(lateErr);
+    }
+  });
+
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      sdkPromise,
+      new Promise<never>((_, rej) => {
+        openTimer = setTimeout(() => rej(new Error("TTS_OPEN_TIMEOUT")), 3500);
+      }),
+    ]);
+  } finally {
+    if (openTimer) clearTimeout(openTimer);
+  }
+}
+
 async function openTtsStream(text: string, voice: string, language: string) {
+  if (Date.now() < ttsRateLimitUntil) {
+    throw new Error("TTS_RATE_LIMITED");
+  }
+
   const cached = ttsLanguageSupport.get(language);
   const inputPayload = [
     {
@@ -222,54 +291,46 @@ async function openTtsStream(text: string, voice: string, language: string) {
 
   if (cached !== false) {
     try {
-      const s = await audioAi.interactions.create({
-        model: "gemini-3.8-flash-tts",
-        input: inputPayload,
-        response_format: { type: "audio" },
-        generation_config: {
-          speech_config: [{ language, voice }],
-        } as never,
-        stream: true,
-        store: false,
-      });
+      const s = await callAudioTtsStream(TTS_MODEL, inputPayload, [
+        { language, voice },
+      ]);
       ttsLanguageSupport.set(language, true);
       return s;
-    } catch {
+    } catch (err) {
+      // NEVER retry or poison language cache on rate limit or timeout!
+      if (isRateLimitError(err)) {
+        markTtsRateLimited(err);
+        throw err;
+      }
+      if (isTimeoutError(err)) {
+        throw err;
+      }
       ttsLanguageSupport.set(language, false);
     }
   }
 
-  return audioAi.interactions.create({
-    model: "gemini-3.8-flash-tts",
-    input: inputPayload,
-    response_format: { type: "audio" },
-    generation_config: {
-      speech_config: [{ voice }],
-    } as never,
-    stream: true,
-    store: false,
-  });
+  try {
+    return await callAudioTtsStream(TTS_MODEL, inputPayload, [{ voice }]);
+  } catch (err) {
+    if (isRateLimitError(err)) {
+      markTtsRateLimited(err);
+    }
+    throw err;
+  }
 }
 
 function splitFirstSpeakableClause(buffer: string): {
   clause: string;
   rest: string;
 } | null {
-  // Wait until at least 32 chars before splitting so short replies go in ONE fast TTS call
-  const sentMatch = buffer.match(/^([\s\S]{30,}?[।?!\n])\s*([\s\S]*)$/);
-  if (sentMatch && sentMatch[1].trim().length >= 30) {
+  // Prefer clean sentence boundaries after 28 chars so replies use 1-2 natural TTS calls max (fast + quota-friendly!)
+  const sentMatch = buffer.match(/^([\s\S]{28,}?[।?!\n])\s*([\s\S]*)$/);
+  if (sentMatch && sentMatch[1].trim().length >= 28) {
     return { clause: sentMatch[1].trim(), rest: sentMatch[2] };
   }
-  // If a sentence is getting long, start speaking at the first comma/semicolon after 32 chars
-  if (buffer.length >= 32) {
-    const commaMatch = buffer.match(/^([\s\S]{24,}?[,;।?!])\s+([\s\S]*)$/);
-    if (commaMatch) {
-      return { clause: commaMatch[1].trim(), rest: commaMatch[2] };
-    }
-  }
-  // Hard fallback split at word boundary after 95 chars so first syllable NEVER waits long
-  if (buffer.length >= 95) {
-    const cut = buffer.lastIndexOf(" ", 90);
+  // Hard fallback split only for very long run-on sentences
+  if (buffer.length >= 120) {
+    const cut = buffer.lastIndexOf(" ", 110);
     if (cut > 30) {
       return {
         clause: buffer.slice(0, cut).trim(),
@@ -953,7 +1014,7 @@ app.post("/api/assistant-stream", async (req, res) => {
     const inputSteps: Array<Record<string, unknown>> = [];
     for (const h of history) {
       if (!h.text || typeof h.text !== "string") continue;
-      const clipped = h.text.slice(0, 220);
+      const clipped = h.text.slice(0, 160);
       if (h.role === "user") {
         inputSteps.push({
           type: "user_input",
@@ -971,10 +1032,17 @@ app.post("/api/assistant-stream", async (req, res) => {
       content: [{ type: "text", text: message }],
     });
 
-    // Sequential in-order TTS pipeline with tight fail-fast timeout (never stalls >3.5s!)
+    // Sequential in-order TTS pipeline with strict open + first-chunk timeout (zero dead silence!)
     let ttsChain: Promise<void> = Promise.resolve();
     let ttsFailed = false;
     let totalAudioChunks = 0;
+    const emitTtsUnavailable = () => {
+      if (ttsFailed) return;
+      ttsFailed = true;
+      if (totalAudioChunks === 0) {
+        sendEvent({ type: "tts_unavailable" });
+      }
+    };
     const enqueueTts = (rawClause: string) => {
       if (!wantAudio || clientClosed || ttsFailed) return;
       const cleanClause = stripForSpeech(rawClause).slice(0, 350);
@@ -985,19 +1053,48 @@ app.post("/api/assistant-stream", async (req, res) => {
         const timer = setTimeout(() => {
           timedOut = true;
         }, 6500);
+        let openTimer: ReturnType<typeof setTimeout> | null = null;
         try {
           const ttsStream = await Promise.race([
             openTtsStream(cleanClause, voice, language),
-            new Promise<never>((_, rej) =>
-              setTimeout(() => rej(new Error("TTS stream open timeout")), 3500)
-            ),
+            new Promise<never>((_, rej) => {
+              openTimer = setTimeout(
+                () => rej(new Error("TTS_OPEN_TIMEOUT")),
+                3500
+              );
+            }),
           ]);
-          let gotChunk = false;
-          for await (const ev of ttsStream as unknown as AsyncIterable<{
+          if (openTimer) {
+            clearTimeout(openTimer);
+            openTimer = null;
+          }
+
+          type TtsEvent = {
             event_type: string;
             delta?: { type?: string; data?: string };
-          }>) {
-            if (clientClosed || timedOut) break;
+          };
+          const iter = (ttsStream as unknown as AsyncIterable<TtsEvent>)[
+            Symbol.asyncIterator
+          ]();
+
+          let gotChunk = false;
+          while (!clientClosed && !timedOut) {
+            let chunkTimer: ReturnType<typeof setTimeout> | null = null;
+            const nextRes = gotChunk
+              ? await iter.next()
+              : await Promise.race([
+                  iter.next(),
+                  new Promise<never>((_, rej) => {
+                    chunkTimer = setTimeout(
+                      () => rej(new Error("TTS_FIRST_CHUNK_TIMEOUT")),
+                      3200
+                    );
+                  }),
+                ]).finally(() => {
+                  if (chunkTimer) clearTimeout(chunkTimer);
+                });
+            if (nextRes.done) break;
+            const ev = nextRes.value;
             if (
               ev.event_type === "step.delta" &&
               ev.delta?.type === "audio" &&
@@ -1009,12 +1106,21 @@ app.post("/api/assistant-stream", async (req, res) => {
             }
           }
           if (!gotChunk) {
-            ttsFailed = true;
+            emitTtsUnavailable();
           }
         } catch (ttsErr) {
-          ttsFailed = true;
-          console.error("[/api/assistant-stream TTS] error:", ttsErr);
+          emitTtsUnavailable();
+          const msg = ttsErr instanceof Error ? ttsErr.message : String(ttsErr);
+          if (
+            msg !== "TTS_OPEN_TIMEOUT" &&
+            msg !== "TTS_FIRST_CHUNK_TIMEOUT" &&
+            msg !== "TTS_RATE_LIMITED" &&
+            !isRateLimitError(ttsErr)
+          ) {
+            console.warn("[/api/assistant-stream TTS] fallback:", msg);
+          }
         } finally {
+          if (openTimer) clearTimeout(openTimer);
           clearTimeout(timer);
         }
       });
@@ -1170,15 +1276,18 @@ app.post("/api/assistant-stream", async (req, res) => {
       sources: sources.slice(0, 5),
     });
 
-    // Wait for pipelined TTS audio chunks (tightly bounded by timeout above)
+    // Wait for pipelined TTS audio chunks (tightly bounded by open + first-chunk timeouts above)
     await ttsChain;
-    if (wantAudio && totalAudioChunks === 0) {
+    if (wantAudio && totalAudioChunks === 0 && !ttsFailed) {
       sendEvent({ type: "tts_unavailable" });
     }
     sendEvent({ type: "done" });
     res.end();
   } catch (err) {
-    console.error("[/api/assistant-stream] error:", err);
+    console.error(
+      "[/api/assistant-stream] error:",
+      err instanceof Error ? err.message : String(err)
+    );
     const info = formatFriendlyError(err);
     sendEvent({ type: "error", error: info.message });
     res.end();
@@ -1225,7 +1334,7 @@ app.post("/api/assistant", async (req, res) => {
     const inputSteps: Array<Record<string, unknown>> = [];
     for (const h of history) {
       if (!h.text || typeof h.text !== "string") continue;
-      const clipped = h.text.slice(0, 220);
+      const clipped = h.text.slice(0, 160);
       if (h.role === "user") {
         inputSteps.push({
           type: "user_input",
@@ -1286,7 +1395,10 @@ app.post("/api/assistant", async (req, res) => {
       sources,
     });
   } catch (err) {
-    console.error("[/api/assistant] error:", err);
+    console.error(
+      "[/api/assistant] error:",
+      err instanceof Error ? err.message : String(err)
+    );
     const info = formatFriendlyError(err);
     res.status(info.status).json({ error: info.message });
   }
@@ -1317,6 +1429,15 @@ app.post("/api/tts-stream", async (req, res) => {
       if (!res.writableEnded) clientClosed = true;
     });
 
+    if (Date.now() < ttsRateLimitUntil) {
+      res.status(429).json({
+        error: "ভয়েস সার্ভিসের সীমা সাময়িকভাবে পূর্ণ হয়েছে।",
+        rateLimited: true,
+        fallback: "browser",
+      });
+      return;
+    }
+
     const stream = await openTtsStream(text, voice, language);
 
     for await (const event of stream as unknown as AsyncIterable<{
@@ -1334,23 +1455,48 @@ app.post("/api/tts-stream", async (req, res) => {
     }
     res.end();
   } catch (err) {
-    console.error("[/api/tts-stream] error:", err);
+    const rateLimited =
+      isRateLimitError(err) ||
+      (err instanceof Error && err.message === "TTS_RATE_LIMITED");
+    if (rateLimited) {
+      markTtsRateLimited(err);
+      if (!res.headersSent) {
+        res.status(429).json({
+          error: "ভয়েস সার্ভিসের সীমা সাময়িকভাবে পূর্ণ হয়েছে।",
+          rateLimited: true,
+          fallback: "browser",
+        });
+      } else {
+        res.end();
+      }
+      return;
+    }
+    console.warn("[/api/tts-stream] fallback:", err instanceof Error ? err.message : String(err));
     if (!res.headersSent) {
       const info = formatFriendlyError(err);
-      res.status(info.status).json({ error: info.message });
+      res.status(info.status).json({ error: info.message, fallback: "browser" });
     } else {
       res.end();
     }
   }
 });
 
-// High-quality human-like WAV TTS endpoint using gemini-3.8-flash-tts (v1beta)
+// High-quality human-like WAV TTS endpoint using gemini-3.8-flash-lite-tts (v1beta)
 app.post("/api/tts", async (req, res) => {
   try {
     const rawText = typeof req.body?.text === "string" ? req.body.text : "";
     const text = stripForSpeech(rawText).slice(0, 900);
     if (!text) {
       res.status(400).json({ error: "ভয়েস তৈরির জন্য কোনো লেখা পাওয়া যায়নি।" });
+      return;
+    }
+
+    if (Date.now() < ttsRateLimitUntil) {
+      res.status(429).json({
+        error: "ভয়েস সার্ভিসের সীমা সাময়িকভাবে পূর্ণ হয়েছে।",
+        rateLimited: true,
+        fallback: "browser",
+      });
       return;
     }
 
@@ -1369,28 +1515,46 @@ app.post("/api/tts", async (req, res) => {
       },
     ] as never;
 
-    const callTts = (withLang: boolean) =>
-      Promise.race([
-        audioAi.interactions.create({
-          model: "gemini-3.8-flash-tts",
-          input: inputPayload,
-          response_format: { type: "audio" },
-          generation_config: {
-            speech_config: [withLang ? { language, voice } : { voice }],
-          } as never,
-          store: false,
+    const callTts = (withLang: boolean) => {
+      const sdkPromise = audioAi.interactions.create({
+        model: TTS_MODEL,
+        input: inputPayload,
+        response_format: { type: "audio" },
+        generation_config: {
+          speech_config: [withLang ? { language, voice } : { voice }],
+        } as never,
+        store: false,
+      });
+      sdkPromise.catch((lateErr) => {
+        if (isRateLimitError(lateErr)) {
+          markTtsRateLimited(lateErr);
+        }
+      });
+      let t: ReturnType<typeof setTimeout> | null = null;
+      return Promise.race([
+        sdkPromise,
+        new Promise<never>((_, rej) => {
+          t = setTimeout(() => rej(new Error("TTS_TIMEOUT")), 4500);
         }),
-        new Promise<never>((_, rej) =>
-          setTimeout(() => rej(new Error("TTS timeout")), 6500)
-        ),
-      ]);
+      ]).finally(() => {
+        if (t) clearTimeout(t);
+      });
+    };
 
     let interaction;
     if (ttsLanguageSupport.get(language) !== false) {
       try {
         interaction = await callTts(true);
         ttsLanguageSupport.set(language, true);
-      } catch {
+      } catch (err) {
+        if (isRateLimitError(err)) {
+          markTtsRateLimited(err);
+          throw err;
+        }
+        if (isTimeoutError(err)) {
+          throw err;
+        }
+        ttsLanguageSupport.set(language, false);
         interaction = await callTts(false);
       }
     } else {
@@ -1399,7 +1563,7 @@ app.post("/api/tts", async (req, res) => {
 
     const audio = interaction.output_audio;
     if (!audio?.data) {
-      res.status(502).json({ error: "ভয়েস অডিও তৈরি করা যায়নি।" });
+      res.status(502).json({ error: "ভয়েস অডিও তৈরি করা যায়নি।", fallback: "browser" });
       return;
     }
 
@@ -1408,9 +1572,18 @@ app.post("/api/tts", async (req, res) => {
       mimeType: audio.mime_type || "audio/wav",
     });
   } catch (err) {
-    console.error("[/api/tts] error:", err);
+    if (isRateLimitError(err)) {
+      markTtsRateLimited(err);
+      res.status(429).json({
+        error: "ভয়েস সার্ভিসের সীমা সাময়িকভাবে পূর্ণ হয়েছে।",
+        rateLimited: true,
+        fallback: "browser",
+      });
+      return;
+    }
+    console.warn("[/api/tts] fallback:", err instanceof Error ? err.message : String(err));
     const info = formatFriendlyError(err);
-    res.status(info.status).json({ error: info.message });
+    res.status(info.status).json({ error: info.message, fallback: "browser" });
   }
 });
 
@@ -1455,7 +1628,10 @@ app.post("/api/transcribe", async (req, res) => {
     const text = (interaction.output_text || "").trim();
     res.json({ text });
   } catch (err) {
-    console.error("[/api/transcribe] error:", err);
+    console.error(
+      "[/api/transcribe] error:",
+      err instanceof Error ? err.message : String(err)
+    );
     const info = formatFriendlyError(err);
     res.status(info.status).json({ error: info.message });
   }

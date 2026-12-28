@@ -9,12 +9,14 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
 import type {
   AssistantSettings,
+  AssistantVoice,
   BuiltInViewId,
   ChatMessage,
   PendingActionCard,
@@ -47,6 +49,7 @@ interface AssistantViewProps {
   onMarkLaunched: (card: PendingActionCard, url: string) => void;
   onOpenBuiltIn: (view: BuiltInViewId) => void;
   onUpdateSettings: (patch: Partial<AssistantSettings>) => void;
+  onPreviewVoice: (voice: AssistantVoice) => void;
 }
 
 const QUICK_PROMPTS = [
@@ -79,11 +82,18 @@ export function AssistantView({
   onMarkLaunched,
   onOpenBuiltIn,
   onUpdateSettings,
+  onPreviewVoice,
 }: AssistantViewProps) {
   const [inputText, setInputText] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [orbImgFailed, setOrbImgFailed] = useState(false);
+  const [showAudioControls, setShowAudioControls] = useState(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const isFemaleVoice =
+    settings.voice === "Kore" || settings.voice === "Zephyr";
+  const speechRate = settings.speechRate ?? 1.05;
+  const voiceVolume = settings.voiceVolume ?? 1.0;
+  const listenPauseMs = settings.listenPauseMs ?? 1100;
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -109,7 +119,7 @@ export function AssistantView({
 
   const phaseLabel =
     voicePhase === "listening"
-      ? "টানা চালু · শুনছি..."
+      ? "শুনছি · পুরো কথা বলুন..."
       : voicePhase === "thinking"
       ? "সাথে সাথে উত্তর দিচ্ছি..."
       : voicePhase === "speaking"
@@ -280,6 +290,34 @@ export function AssistantView({
             </button>
           </div>
 
+          {/* Quick Female / Male Voice Switch with Instant Voice Preview */}
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-white/[0.08] dark:bg-white/[0.03]">
+            <button
+              type="button"
+              onClick={() => onPreviewVoice("Kore")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                isFemaleVoice
+                  ? "bg-blue-600 text-white"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              }`}
+            >
+              <Volume2 size={12} />
+              মেয়ের কণ্ঠ
+            </button>
+            <button
+              type="button"
+              onClick={() => onPreviewVoice("Puck")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                !isFemaleVoice
+                  ? "bg-blue-600 text-white"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              }`}
+            >
+              <Volume2 size={12} />
+              ছেলের কণ্ঠ
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() =>
@@ -296,6 +334,79 @@ export function AssistantView({
               {settings.handsFreeMode ? "চালু" : "বন্ধ"}
             </span>
           </button>
+
+          {/* Compact Speed / Volume / Listen Pause Controls */}
+          <button
+            type="button"
+            onClick={() => setShowAudioControls((v) => !v)}
+            className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.08] dark:text-slate-300 dark:hover:bg-white/[0.04]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <SlidersHorizontal size={13} />
+              গতি ও ভলিউম
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {speechRate.toFixed(2)}x · {Math.round(voiceVolume * 100)}%
+            </span>
+          </button>
+
+          {showAudioControls && (
+            <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-white/[0.08] dark:bg-white/[0.03]">
+              <label className="block">
+                <span className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                  <span>বলার গতি</span>
+                  <span className="font-mono tabular-nums">{speechRate.toFixed(2)}x</span>
+                </span>
+                <input
+                  type="range"
+                  min={0.7}
+                  max={1.5}
+                  step={0.05}
+                  value={speechRate}
+                  onChange={(e) =>
+                    onUpdateSettings({ speechRate: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full accent-blue-600"
+                />
+              </label>
+
+              <label className="block">
+                <span className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                  <span>ভয়েস আওয়াজ (জোরে/আস্তে)</span>
+                  <span className="font-mono tabular-nums">{Math.round(voiceVolume * 100)}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={1}
+                  step={0.05}
+                  value={voiceVolume}
+                  onChange={(e) =>
+                    onUpdateSettings({ voiceVolume: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full accent-blue-600"
+                />
+              </label>
+
+              <label className="block">
+                <span className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                  <span>পুরো কথা শোনার বিরতি</span>
+                  <span className="font-mono tabular-nums">{(listenPauseMs / 1000).toFixed(1)}s</span>
+                </span>
+                <input
+                  type="range"
+                  min={600}
+                  max={2500}
+                  step={100}
+                  value={listenPauseMs}
+                  onChange={(e) =>
+                    onUpdateSettings({ listenPauseMs: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full accent-blue-600"
+                />
+              </label>
+            </div>
+          )}
 
           {voiceError && (
             <div className="flex items-start justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-50 p-2.5 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
@@ -638,7 +749,7 @@ export function AssistantView({
 
           {voicePhase === "thinking" && (
             <div className="flex items-start gap-2 text-sm text-slate-500 dark:text-slate-400">
-              <span>কণ্ঠ ভাবছে...</span>
+              <span>সাথে সাথে উত্তর আসছে...</span>
             </div>
           )}
 
